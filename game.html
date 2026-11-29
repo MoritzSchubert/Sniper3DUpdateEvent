@@ -672,6 +672,7 @@
   .frSect { color: #6ac8ff; font-size: 11.5px; letter-spacing: 2px; font-weight: bold; margin: 16px 0 6px; }
   .frInput { background: #0a141c; border: 1px solid #2a4a5e; color: #fff; padding: 11px 14px; border-radius: 8px; font-size: 15px; width: min(340px, 80vw); letter-spacing: 1px; margin: 4px 0; }
   .frInput:focus { outline: none; border-color: #2a7ab8; box-shadow: 0 0 0 2px rgba(42,122,184,0.3); }
+  .frHint { background: rgba(180,120,30,0.14); border: 1px solid #6a4a20; border-left: 4px solid #d8a040; color: #ffe0a8; padding: 10px 14px; border-radius: 8px; font-size: 13.5px; line-height: 1.5; width: min(440px, 88vw); margin: 6px 0 10px; }
   .frSmall { padding: 6px 11px; border: 0; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 11px; letter-spacing: 1px; background: #1a3a52; color: #bfe1ff; }
   .frSmall:hover { filter: brightness(1.2); }
   .frSmall.ok { background: linear-gradient(135deg,#0d5c3a,#27a35f); color: #fff; }
@@ -681,6 +682,22 @@
   .frStatusMsg.err { border-color: rgba(224,90,90,0.5); background: rgba(224,90,90,0.12); color: #ffb3b3; }
   .frMuted { color: #7a94a8; font-size: 12.5px; }
   .frWait { background: rgba(255,213,74,0.08); border: 1px solid rgba(255,213,74,0.35); border-radius: 8px; padding: 10px 12px; color: #ffe9a8; font-size: 13px; margin: 10px auto 0; max-width: 640px; line-height: 1.6; }
+
+/* >>> MP-LOBBY-CSS (auto-injected) <<< */
+
+.mpGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; max-width:min(680px,92vw); margin:4px auto 10px; }
+.mpCard { background:#0a141c; border:1px solid #2a4a5e; border-radius:10px; padding:10px 12px; color:#cfe6ff; cursor:pointer; text-align:left; transition:border-color .15s,transform .1s; display:flex; flex-direction:column; gap:4px; min-height:78px; }
+.mpCard b { color:#fff; font-size:15px; letter-spacing:.5px; }
+.mpCard span { font-size:11.5px; color:#8fb0c8; line-height:1.3; }
+.mpCard .mpTag { display:inline-block; background:#1a2f44; color:#9fd0ff; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; width:fit-content; letter-spacing:1px; }
+.mpCard:hover { border-color:#2a7ab8; transform:translateY(-1px); }
+.mpCard.active { border-color:#ffd54a; box-shadow:0 0 0 2px rgba(255,213,74,0.35) inset; background:#13202c; }
+.mpCard.active b { color:#ffe0a8; }
+.mpSect { color:#9fd0ff; font-size:12px; font-weight:700; letter-spacing:2px; margin:10px 0 2px; text-align:left; max-width:min(680px,92vw); margin-left:auto; margin-right:auto; }
+.mpToggle { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin:4px 0; }
+.mpOpt { background:#0a141c; border:1px solid #2a4a5e; border-radius:8px; padding:9px 14px; color:#cfe6ff; cursor:pointer; font-size:13px; }
+.mpOpt.active { border-color:#2a7ab8; background:#13202c; color:#fff; }
+
 </style>
 </head>
 <body>
@@ -2309,6 +2326,127 @@ function initThree() {
   buildViewmodel();
 }
 
+// ============ PBR-Oberflächen: Normal-Maps aus Heightmap (Sobel) ============
+// Aus einem Graustufen-Height-Canvas eine Tangent-Space-Normalmap erzeugen.
+// Alles rein prozedural (kein Netz nötig), liegt zur Laufzeit auf jeder PBR-
+// Oberfläche als Relief unter dem Licht — statt flacher Farbe.
+function heightToNormalMap(srcCanvas, strength = 1.0, repeat = 1) {
+  const w = srcCanvas.width, h = srcCanvas.height;
+  const sctx = srcCanvas.getContext('2d');
+  const src = sctx.getImageData(0, 0, w, h).data;
+  const out = document.createElement('canvas');
+  out.width = w; out.height = h;
+  const octx = out.getContext('2d');
+  const dst = octx.createImageData(w, h);
+  const at = (x, y) => (((y + h) % h) * w + ((x + w) % w)) * 4;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const hl = src[at(x-1, y)], hr = src[at(x+1, y)];
+      const hu = src[at(x, y-1)], hd = src[at(x, y+1)];
+      const dx = (hl - hr) * strength * 0.012;
+      const dy = (hu - hd) * strength * 0.012;
+      const nz = 1.0, len = Math.hypot(dx, dy, nz) || 1;
+      const i = (y * w + x) * 4;
+      dst.data[i]   = (dx / len * 0.5 + 0.5) * 255;
+      dst.data[i+1] = (dy / len * 0.5 + 0.5) * 255;
+      dst.data[i+2] = (nz / len) * 255;
+      dst.data[i+3] = 255;
+    }
+  }
+  octx.putImageData(dst, 0, 0);
+  const tex = new THREE.CanvasTexture(out);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  if (repeat > 1) tex.repeat.set(repeat, repeat);
+  return tex;
+}
+// Height-Canvas-Erzeuger für verschiedene Oberflächen (Graustufen → Relief)
+function noiseHeightCanvas(size, count, dotMin, dotMax, fill = 128) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  c.fillStyle = `rgb(${fill},${fill},${fill})`; c.fillRect(0, 0, size, size);
+  for (let i = 0; i < count; i++) {
+    const v = 60 + Math.random() * 180;
+    c.fillStyle = `rgba(${v|0},${v|0},${v|0},${0.3 + Math.random() * 0.5})`;
+    const r = dotMin + Math.random() * (dotMax - dotMin);
+    c.beginPath(); c.arc(Math.random() * size, Math.random() * size, r, 0, Math.PI * 2); c.fill();
+  }
+  return cv;
+}
+function streakedHeightCanvas(size, base, streaks) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  c.fillStyle = `rgb(${base},${base},${base})`; c.fillRect(0, 0, size, size);
+  for (let i = 0; i < streaks; i++) {
+    const v = Math.max(0, Math.min(255, base + (Math.random() * 60 - 30)));
+    c.fillStyle = `rgba(${v},${v},${v},${0.2 + Math.random() * 0.4})`;
+    c.fillRect(Math.random() * size, 0, 1 + Math.random() * 2, size);
+  }
+  for (let i = 0; i < size * 1.5; i++) {
+    const v = base + (Math.random() * 40 - 20);
+    c.fillStyle = `rgba(${v|0},${v|0},${v|0},0.25)`;
+    c.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 1 + Math.random() * 2);
+  }
+  return cv;
+}
+function brushedMetalHeightCanvas(size) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#808080'; c.fillRect(0, 0, size, size);
+  for (let i = 0; i < size * 4; i++) {
+    const v = 100 + Math.random() * 80;
+    c.strokeStyle = `rgba(${v|0},${v|0},${v|0},${0.05 + Math.random() * 0.1})`;
+    c.beginPath(); c.moveTo(0, Math.random() * size);
+    c.lineTo(size, Math.random() * size + (Math.random() - 0.5)); c.stroke();
+  }
+  return cv;
+}
+function fabricHeightCanvas(size) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#808080'; c.fillRect(0, 0, size, size);
+  for (let y = 0; y < size; y += 2) {
+    for (let x = 0; x < size; x += 2) {
+      const v = 110 + Math.random() * 40;
+      c.fillStyle = `rgba(${v|0},${v|0},${v|0},0.5)`;
+      c.fillRect(x, y, 1, 1); c.fillRect(x + 1, y + 1, 1, 1);
+    }
+  }
+  return cv;
+}
+function woodGrainHeightCanvas(size) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#808080'; c.fillRect(0, 0, size, size);
+  for (let i = 0; i < 18; i++) {
+    const y = Math.random() * size, amp = 2 + Math.random() * 4;
+    c.strokeStyle = `rgba(${100 + Math.random() * 60 | 0},${100 + Math.random() * 60 | 0},${100 + Math.random() * 60 | 0},0.4)`;
+    c.lineWidth = 1 + Math.random();
+    c.beginPath();
+    for (let x = 0; x <= size; x += 4) {
+      const yy = y + Math.sin(x * 0.08 + i) * amp;
+      if (x === 0) c.moveTo(x, yy); else c.lineTo(x, yy);
+    }
+    c.stroke();
+  }
+  return cv;
+}
+// Cache: jede Normalmap nur einmal erzeugen (geht auf viele Häuser/Gegner)
+const _nmapCache = {};
+function nmap(key, heightFn, strength, repeat) {
+  if (!_nmapCache[key]) _nmapCache[key] = heightToNormalMap(heightFn(), strength, repeat);
+  return _nmapCache[key];
+}
+// Zugriff auf die vordefinierten Normalmaps (repeat passend zur jeweiligen Albedo)
+const NMAP = {
+  plaster:  () => nmap('plasterN',  () => streakedHeightCanvas(256, 150, 150), 1.0, 1),
+  ground:   () => nmap('groundN',   () => noiseHeightCanvas(256, 260, 1, 3, 128), 1.4, 40),
+  concrete: () => nmap('concreteN', () => noiseHeightCanvas(256, 180, 1, 3, 128), 1.1, 4),
+  fabric:   () => nmap('fabricN',   () => fabricHeightCanvas(128), 0.8, 1),
+  skin:     () => nmap('skinN',     () => noiseHeightCanvas(128, 90, 1, 2, 128), 0.5, 1),
+  metal:    () => nmap('metalN',    () => brushedMetalHeightCanvas(256), 0.7, 1),
+  wood:     () => nmap('woodN',     () => woodGrainHeightCanvas(128), 0.9, 2)
+};
+
 function makeCloudTexture() {
   const cv = document.createElement('canvas');
   cv.width = cv.height = 128;
@@ -2413,7 +2551,9 @@ function buildSky() {
       mid: { value: new THREE.Color(0x88aacc) },
       bottom: { value: new THREE.Color(0xc8d8e8) },
       offset: { value: 100 },
-      exponent: { value: 0.6 }
+      exponent: { value: 0.6 },
+      sunDir: { value: new THREE.Vector3(-90, 120, 80).normalize() },
+      sunCol: { value: new THREE.Color(0xfff2c8) }
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -2425,21 +2565,30 @@ function buildSky() {
     `,
     fragmentShader: `
       uniform vec3 top, mid, bottom;
+      uniform vec3 sunDir, sunCol;
       uniform float offset, exponent;
       varying vec3 vWorldPos;
       void main() {
-        float h = normalize(vWorldPos + vec3(0.0, offset, 0.0)).y;
+        vec3 dir = normalize(vWorldPos + vec3(0.0, offset, 0.0));
+        float h = dir.y;
         vec3 col;
         if (h > 0.3) {
           col = mix(mid, top, smoothstep(0.3, 1.0, h));
         } else {
           col = mix(bottom, mid, smoothstep(-0.2, 0.3, h));
         }
+        // Sonne: scharfe Scheibe + enge Korona + weiter Halo + Horizont-Aufhellung
+        float sd = max(dot(dir, normalize(sunDir)), 0.0);
+        col += sunCol * smoothstep(0.9985, 0.9996, sd) * 3.5;
+        col += sunCol * pow(sd, 256.0) * 0.7;
+        col += sunCol * pow(sd, 28.0) * 0.10;
+        col += sunCol * pow(sd, 5.0) * 0.04 * smoothstep(0.0, 0.45, h);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
     side: THREE.BackSide
   });
+  scene.userData.skyMat = skyMat;
   scene.add(new THREE.Mesh(skyGeo, skyMat));
 
   // Sun (directional light + visual sun)
@@ -2457,8 +2606,8 @@ function buildSky() {
   scene.add(sun);
   scene.userData.sun = sun;
 
-  scene.add(new THREE.HemisphereLight(0xb8d0ff, 0x5a4838, 0.62));
-  scene.add(new THREE.AmbientLight(0x404858, 0.55));
+  const _hemi = new THREE.HemisphereLight(0xb8d0ff, 0x5a4838, 0.62); scene.add(_hemi); scene.userData.hemi = _hemi;
+  const _amb = new THREE.AmbientLight(0x404858, 0.55); scene.add(_amb); scene.userData.amb = _amb;
 
   // Clouds (sprites)
   const cloudTex = makeCloudTexture();
@@ -2505,13 +2654,14 @@ function rebuildWorld(seed) {
   worldGroup = new THREE.Group();
   scene.add(worldGroup);
   buildEnvironment();
+  if (typeof applyMapTheme === 'function') applyMapTheme();
 }
 
 // ============ HÄUSER (begehbar: Türen, Fenster, Innenraum, Dach) ============
 let houseWallMats = null, houseRoofMat, houseFloorMat, houseFrameMat, houseCrateMat;
 function makePlasterTexture(base) {
   const cv = document.createElement('canvas');
-  cv.width = cv.height = 128;
+  cv.width = cv.height = 256;
   const c = cv.getContext('2d');
   c.fillStyle = base;
   c.fillRect(0, 0, 128, 128);
@@ -2532,10 +2682,11 @@ function makePlasterTexture(base) {
 
 function initHouseMaterials() {
   if (houseWallMats) return;
+  const _plasterN = NMAP.plaster();
   houseWallMats = ['#8a7f6d', '#7d7264', '#8f8574', '#6f665a', '#847a6a']
-    .map(col => new THREE.MeshStandardMaterial({ map: makePlasterTexture(col), roughness: 0.92 }));
-  houseRoofMat = new THREE.MeshStandardMaterial({ map: makePlasterTexture('#4a4642'), roughness: 0.95 });
-  houseFloorMat = new THREE.MeshStandardMaterial({ map: makePlasterTexture('#57524b'), roughness: 0.95 });
+    .map(col => new THREE.MeshStandardMaterial({ map: makePlasterTexture(col), normalMap: _plasterN, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.92 }));
+  houseRoofMat = new THREE.MeshStandardMaterial({ map: makePlasterTexture('#4a4642'), normalMap: _plasterN, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.95 });
+  houseFloorMat = new THREE.MeshStandardMaterial({ map: makePlasterTexture('#57524b'), normalMap: _plasterN, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.95 });
   houseFrameMat = new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 0.8 });
   houseCrateMat = new THREE.MeshStandardMaterial({ color: 0x7a5a38, roughness: 0.85 });
 }
@@ -2761,12 +2912,62 @@ function buildEnvironment() {
   }
   groundGeo.computeVertexNormals();
   const ground = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({
-    map: groundTex, roughness: 0.95, metalness: 0, color: 0xb9c49a   // v4.3: frischerer Gras-Ton (vorher sandig)
+    map: groundTex, normalMap: NMAP.ground(), normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.95, metalness: 0, color: 0xb9c49a   // v4.3: frischerer Gras-Ton (vorher sandig)
   }));
   ground.rotation.x = -Math.PI/2;
   ground.receiveShadow = true;
+  ground.userData.isGround = true;
   worldGroup.add(ground);
   solids.push(ground);
+
+  // Dekorativer Teich mit eigenem Wasser-Shader (Sinus-Wellen im Vertex-Shader +
+  // Ripple/Sonnen-Glitzer im Fragment-Shader). Rein visuell, keine Kollision.
+  scene.userData.waterMats = [];
+  const pondMat = new THREE.ShaderMaterial({
+    uniforms: {
+      time: { value: 0 },
+      deep: { value: new THREE.Color(0x123644) },
+      shallow: { value: new THREE.Color(0x3aa0bd) }
+    },
+    vertexShader: `
+      uniform float time;
+      varying vec3 vWPos;
+      varying float vWave;
+      void main() {
+        vec3 p = position;
+        float w = sin(p.x*0.35 + time*1.3)*0.18 + cos(p.y*0.30 + time*1.05)*0.18
+                + sin((p.x+p.y)*0.18 + time*0.7)*0.10;
+        p.z += w;                                  // lokale z → nach Rotation Welt-Y (Wellen)
+        vWave = w;
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 deep, shallow;
+      uniform float time;
+      varying vec3 vWPos;
+      varying float vWave;
+      void main() {
+        vec3 col = mix(deep, shallow, smoothstep(-0.25, 0.30, vWave));
+        float r = sin(vWPos.x*1.4 + time*2.0) * sin(vWPos.z*1.2 - time*1.7);
+        col += vec3(0.18, 0.22, 0.28) * r * 0.12;
+        // Sonnen-Glitzer (gepunktet, nur an Wellenbergen)
+        float sp = pow(max(sin(vWPos.x*3.0 + time*1.5)*0.5+0.5, 0.0), 18.0)
+                 * pow(max(sin(vWPos.z*2.6 - time*1.3)*0.5+0.5, 0.0), 18.0);
+        col += vec3(1.0, 0.95, 0.8) * sp * 0.85;
+        gl_FragColor = vec4(col, 0.92);
+      }
+    `,
+    transparent: true
+  });
+  const pond = new THREE.Mesh(new THREE.PlaneGeometry(34, 26, 48, 36), pondMat);
+  pond.rotation.x = -Math.PI/2;
+  pond.position.set(-118, 0.10, 36);                // am Rand, beim Wasserturm
+  worldGroup.add(pond);
+  scene.userData.waterMats.push(pondMat);
 
   // Roads (cross) — lange Achsen für die große Map
   const roadMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.85 });
@@ -2795,7 +2996,7 @@ function buildEnvironment() {
   }
 
   // Sniper's building (top floor) - bigger and more detailed
-  const bldMat = new THREE.MeshStandardMaterial({ color: 0x5a5550, roughness: 0.9 });
+  const bldMat = new THREE.MeshStandardMaterial({ map: makePlasterTexture('#5a5550'), normalMap: NMAP.concrete(), normalScale: new THREE.Vector2(1.0, 1.0), roughness: 0.92 });
   const bld = new THREE.Mesh(new THREE.BoxGeometry(22, 32, 22), bldMat);
   bld.position.set(0, 16, 0);
   bld.castShadow = true; bld.receiveShadow = true;
@@ -3999,7 +4200,7 @@ const helmetColors = [0x3a4a2a, 0x4a4436, 0x2e3338, 0x4e4636, 0x35402e];
 
 function makeCamoMaterial(family) {
   const cv = document.createElement('canvas');
-  cv.width = cv.height = 64;
+  cv.width = cv.height = 128;
   const c = cv.getContext('2d');
   c.fillStyle = family[0];
   c.fillRect(0, 0, 64, 64);
@@ -4011,14 +4212,101 @@ function makeCamoMaterial(family) {
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88 });
+  return new THREE.MeshStandardMaterial({ map: tex, normalMap: NMAP.fabric(), normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.88 });
+}
+
+// ============ ECHTE 3D-MODELLE (GLTF) — Gegner ============
+// Lädt ein rigedes Soldier-Modell (mit Idle/Walk/Run-Clips) einmalig vom CDN und
+// klont es pro Gegner. Der bestehende Klotz-Körper bleibt als UNSICHTBARES
+// Skelett erhalten (treibt Hit-Detection `parts` + Todes-Animation der Gruppe `t`
+// weiterhin); der sichtbare Körper wird durch das echte Modell ersetzt.
+// Fallback: falls das Modell (noch) nicht geladen ist, bleibt der Klotz-Körper
+// sichtbar — das Spiel läuft in jedem Fall.
+const ENEMY_GLTF = {
+  enabled: false,                      // true -> echtes GLTF-Modell (aktuell Render-Bug: Klon unsichtbar).
+                                        // false -> sicher sichtbarer mehrteiliger Primitive-Soldat (Default).
+  url1: 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/gltf/Soldier.glb',
+  url2: 'https://threejs.org/examples/models/gltf/Soldier.glb',   // Reserve-URL
+  targetHeight: 1.8,                   // Soll-Höhe des Modells (Füße auf y=0)
+  scale: 1.0,                          // Zusatz-Skalierung (visuell anpassen)
+  rotY: 0,                             // Rotation um Y (ggf. ±Math.PI, falls Modell falsch herum steht)
+  state: 'idle',                       // 'idle' | 'loading' | 'ready' | 'failed'
+  scene: null, clips: {}, footY: 0
+};
+let _SkeletonUtils = null, _GLTFLoaderCtor = null;
+
+async function preloadEnemyGltf() {
+  if (!ENEMY_GLTF.enabled || ENEMY_GLTF.state !== 'idle') return;
+  ENEMY_GLTF.state = 'loading';
+  try {
+    const [{ GLTFLoader }, SU] = await Promise.all([
+      import('https://unpkg.com/three@0.160.0/examples/jsm/loaders/GLTFLoader.js'),
+      import('https://unpkg.com/three@0.160.0/examples/jsm/utils/SkeletonUtils.js')
+    ]);
+    _GLTFLoaderCtor = GLTFLoader;
+    _SkeletonUtils = SU.SkeletonUtils;
+  } catch (e) { console.warn('[GLTF] Loader-Import fehlgeschlagen — Klotz-Fallback aktiv.', e); ENEMY_GLTF.state = 'failed'; return; }
+
+  const tryLoad = (url) => new Promise((res, rej) => {
+    const ld = new _GLTFLoaderCtor();
+    ld.load(url, (gltf) => res(gltf), undefined, (err) => rej(err));
+  });
+  let gltf = null;
+  for (const url of [ENEMY_GLTF.url1, ENEMY_GLTF.url2]) {
+    try { gltf = await tryLoad(url); break; } catch (e) { console.warn('[GLTF] Load fail', url, e); }
+  }
+  if (!gltf) { ENEMY_GLTF.state = 'failed'; console.warn('[GLTF] Beide URLs fehlgeschlagen — Klotz-Fallback aktiv.'); return; }
+  const scene = gltf.scene;
+  // Auf Soll-Höhe normieren + Füße auf y=0
+  const b0 = new THREE.Box3().setFromObject(scene);
+  const h0 = Math.max(0.1, b0.max.y - b0.min.y);
+  const s = (ENEMY_GLTF.targetHeight / h0) * ENEMY_GLTF.scale;
+  scene.scale.setScalar(s);
+  scene.updateMatrixWorld(true);
+  const b1 = new THREE.Box3().setFromObject(scene);
+  ENEMY_GLTF.footY = -b1.min.y;
+  scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
+  ENEMY_GLTF.scene = scene;
+  ENEMY_GLTF.clips = {};
+  for (const c of (gltf.animations || [])) ENEMY_GLTF.clips[c.name] = c;
+  ENEMY_GLTF.state = 'ready';
+  console.log('[GLTF] Soldier bereit — Clips:', Object.keys(ENEMY_GLTF.clips).join(', ') || '(keine)');
+}
+preloadEnemyGltf();   // Feuer-und-vergessen: lädt im Hintergrund, sobald drei da ist
+
+// Gibt geklonte Soldier-Szene + neuen AnimationMixer zurück (oder null = Fallback).
+function makeGltfEnemyBody(group) {
+  if (ENEMY_GLTF.state !== 'ready' || !ENEMY_GLTF.scene || !_SkeletonUtils) return null;
+  const clone = _SkeletonUtils.clone(ENEMY_GLTF.scene);
+  clone.rotation.y = ENEMY_GLTF.rotY;
+  clone.position.y = ENEMY_GLTF.footY;
+  // FIX: drei.js cullt SkinnedMeshes nach der statischen Bounding-Sphere -> nach
+  // Skelett-Animation verschwindet das Modell (die "unsichtbaren Gegner"). Frustum-
+  // Culling für alle Klon-Meshes aus → Modell bleibt sicher sichtbar.
+  clone.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+  group.add(clone);
+  const mixer = new THREE.AnimationMixer(clone);
+  return { clone, mixer };
+}
+
+// Clip wechseln (mit Fade) — fällt auf den ersten vorhandenen Clip zurück.
+function setEnemyClip(ud, name, fade = 0.25) {
+  if (!ud.mixer) return;
+  const names = Object.keys(ENEMY_GLTF.clips);
+  if (!names.length) return;
+  const clip = ENEMY_GLTF.clips[name] || ENEMY_GLTF.clips[names[0]];
+  if (ud._curClip === name) return;
+  const action = ud.mixer.clipAction(clip);
+  if (ud._curAction) ud._curAction.fadeOut(fade);
+  action.reset().setEffectiveWeight(1).fadeIn(fade).play();
+  ud._curAction = action; ud._curClip = name;
 }
 
 // Feindliche Waffen: zwei Typen mit deutlich verschiedener Optik
 function makeEnemyRifle() {
   const g = new THREE.Group();
-  const wood = new THREE.MeshStandardMaterial({ color: 0x5a3a1e, roughness: 0.7 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x1a1b1e, roughness: 0.42, metalness: 0.62 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x5a3a1e, normalMap: NMAP.wood(), normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.7 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1a1b1e, normalMap: NMAP.metal(), normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.42, metalness: 0.62 });
   const mk = (geo, mat, x, y, z, rx = 0) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
@@ -4052,10 +4340,11 @@ function makeTarget(x, z, opts = {}) {
   // Look nach gekauftem CHARAKTER-SKIN (Shop): Uniform, Weste, Helm, Haut
   // Online: der Gast übernimmt den Look des Hosts (charId aus dem Roster)
   const char = (opts.charId && CHARACTERS.find(c => c.id === opts.charId)) || equippedCharacter();
-  const skinMat = new THREE.MeshStandardMaterial({ color: char.skin, roughness: 0.75 });
+  const skinN = NMAP.skin();
+  const skinMat = new THREE.MeshStandardMaterial({ color: char.skin, normalMap: skinN, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.75 });
   const camoMat = makeCamoMaterial(char.uniform);
-  const vestMat = new THREE.MeshStandardMaterial({ color: char.vest, roughness: 0.62, metalness: 0.3 });
-  const bootMat = new THREE.MeshStandardMaterial({ color: char.boots, roughness: 0.75 });
+  const vestMat = new THREE.MeshStandardMaterial({ color: char.vest, normalMap: NMAP.metal(), normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.62, metalness: 0.3 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: char.boots, normalMap: skinN, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.75 });
 
   // Beine mit Hüft-Pivots → echte Schwing-Animation beim Laufen
   const lLegPivot = new THREE.Group();
@@ -4200,6 +4489,22 @@ function makeTarget(x, z, opts = {}) {
   gun.rotation.y = 0.06;
   g.add(gun);
 
+  // Echter GLTF-Körper: überlagert den Klotz-Körper, der dafür UNSICHTBAR wird
+  // (die Waffe bleibt sichtbar). Hit-Detection (parts) + Lauf-/Todes-Animation
+  // laufen unverändert über den Klotz — nur der sichtbare Körper ist echt.
+  if (ENEMY_GLTF.enabled && ENEMY_GLTF.state === 'ready') {
+    g.traverse(o => {
+      if (o.isMesh) {
+        let p = o.parent, inGun = false;
+        while (p) { if (p === gun) { inGun = true; break; } p = p.parent; }
+        o.visible = inGun;
+        if (!inGun) o.castShadow = false;
+      }
+    });
+    const body = makeGltfEnemyBody(g);
+    if (body) { g.userData.mixer = body.mixer; g.userData.gltfClone = body.clone; g.userData.useGltf = true; }
+  }
+
   g.position.set(x, 0, z);
   const lookDir = new THREE.Vector3(camera.position.x - x, 0, camera.position.z - z);
   g.rotation.y = Math.atan2(lookDir.x, lookDir.z);
@@ -4286,16 +4591,20 @@ function startLevel(n) {
   levelEnding = false;
   levelXP = 0;
   document.getElementById('waveNum').textContent = n;
-  // GROSSE MAP: deutlich mehr Gegner verteilt über das ganze Viertel
-  const count = Math.min(8 + n * 3, 34);
-  for (let i = 0; i < count; i++) {
-    spawnTargetSafe();
+  if (GAME.mode !== 'klassik' && typeof modeStartLevel === 'function') {
+    modeStartLevel(n);
+  } else {
+    // GROSSE MAP: deutlich mehr Gegner verteilt über das ganze Viertel
+    const count = Math.min(8 + n * 3, 34);
+    for (let i = 0; i < count; i++) {
+      spawnTargetSafe();
+    }
+    document.getElementById('targetsLeft').textContent = count;
+    document.getElementById('waveBig').textContent = `LEVEL ${n}`;
+    document.getElementById('waveSub').textContent = `${count} GEGNER — Finde und eliminiere sie alle`;
+    const wa = document.getElementById('waveAnnounce');
+    wa.classList.remove('show'); void wa.offsetWidth; wa.classList.add('show');
   }
-  document.getElementById('targetsLeft').textContent = count;
-  document.getElementById('waveBig').textContent = `LEVEL ${n}`;
-  document.getElementById('waveSub').textContent = `${count} GEGNER — Finde und eliminiere sie alle`;
-  const wa = document.getElementById('waveAnnounce');
-  wa.classList.remove('show'); void wa.offsetWidth; wa.classList.add('show');
   const wAng = Math.random() * Math.PI * 2;
   const wMag = Math.random() * 7;
   windX = Math.cos(wAng) * wMag;
@@ -4466,6 +4775,7 @@ function shoot() {
   shots++;
   updateAmmoUI();
   Audio.shoot(weapon);
+  if (typeof MpNet !== 'undefined' && MpNet.connected) MpNet.fireShot(weapon.damage);
   // Repetier-Rhythmus nach dem Schuss (nur bei nicht automatischen Waffen)
   if (!weapon.auto) {
     setTimeout(() => { if (state === 'playing') Audio.reloadClick(1); }, 330);
@@ -4645,7 +4955,8 @@ function killTarget(t, headshot, dist, by) {
 
   const remaining = targets.filter(x => x.userData.alive).length;
   document.getElementById('targetsLeft').textContent = remaining;
-  if (remaining === 0) {
+  if (typeof modeOnKill === 'function') modeOnKill(t, by, remaining);
+  if (remaining === 0 && GAME.mode === 'klassik') {
     levelEnding = true;
     if (Net.active && Net.connected) Net.send({ t: 'end', k: 'complete', l: level });
     setTimeout(() => {
@@ -4848,6 +5159,17 @@ function updateEnemies(dt) {
   const netLive = Net.active && Net.connected;
   for (const t of targets) {
     const ud = t.userData;
+    // GLTF-Animation: Walk/Idle je nach Bewegung, im Tod eingefrieren
+    if (ud.mixer) {
+      if (ud.alive) {
+        const spd = Math.hypot(t.position.x - ud.lastX, t.position.z - ud.lastZ) / Math.max(dt, 0.001);
+        setEnemyClip(ud, spd > 0.2 ? 'Walk' : 'Idle');
+        ud.mixer.timeScale = spd > 0.2 ? Math.min(2.0, 0.5 + spd * 0.35) : 1.0;
+      } else {
+        ud.mixer.timeScale = 0;
+      }
+      ud.mixer.update(dt);
+    }
     if (ud.replicated) { updateReplicatedBot(t, ud, dt); continue; }
     if (!ud.alive) {
       // Todes-Animation: umfallen → kurz liegen bleiben → versinken & verschwinden
@@ -5473,6 +5795,7 @@ function buildMenu() {
     <div class="btnRow">
       <button class="bigBtn" id="menuStartBtn">SOLO SPIELEN</button>
       <button class="bigBtn" id="menuOnlineBtn" style="background:linear-gradient(135deg,#0e3a5c,#2a7ab8); box-shadow:0 8px 24px rgba(80,180,255,0.3);">ONLINE SPIELEN</button>
+      <button class="bigBtn" id="menuModesBtn" style="background:linear-gradient(135deg,#3a1a5a,#6a3aa8); box-shadow:0 8px 24px rgba(150,80,220,0.3);">MODI &amp; MAPS</button>
     </div>
     <div class="btnRow">
       <button class="bigBtn" id="menuShopBtn" style="background:linear-gradient(135deg,#7a5c14,#c9a227); box-shadow:0 8px 24px rgba(255,213,74,0.3);">SHOP</button>
@@ -5484,6 +5807,7 @@ function buildMenu() {
     Die Maus bleibt im Spiel unsichtbar · Pfeiltasten LINKS/RECHTS drehen 360° · Wenn die Maus-Steuerung hakt: Spiel in neuem Tab öffnen</p>`;
   document.getElementById('menuStartBtn').onclick = buildStartScreen;
   document.getElementById('menuOnlineBtn').onclick = buildOnline;
+  document.getElementById('menuModesBtn').onclick = () => buildLobby(false);
   document.getElementById('menuShopBtn').onclick = buildShop;
   document.getElementById('menuWheelBtn').onclick = buildWheel;
   document.getElementById('menuTabBtn').onclick = () => window.open(location.href, '_blank');
@@ -7009,6 +7333,7 @@ function updatePlayer(dt) {
 function update(dt) {
   // Netzwerk läuft IMMER weiter (auch pausiert — sonst würde der Partner ruckeln)
   if (Net.active) Net.tick(dt);
+  if (typeof modeTick === 'function') modeTick(dt);
 
   if (state !== 'playing') {
     // ONLINE-Host: wenn er gefallen ist, simuliert er trotzdem weiter (Team-Mission)
@@ -7239,6 +7564,7 @@ function animate() {
   }
   const dt = Math.min(clock.getDelta(), 0.05);
   update(dt);
+  if (scene.userData.waterMats) for (const m of scene.userData.waterMats) m.uniforms.time.value += dt;
   renderer.render(scene, camera);
 }
 
@@ -7254,6 +7580,7 @@ window.addEventListener('resize', onResize);
 function startGame(startLvl, asGuest = false) {
   Audio.init();
   state = 'playing';
+  if (typeof modeInit === 'function') modeInit();
   onlinePause = false;   // FIX v4.2: beim Missionsstart garantiert keine Pause mehr aktiv
   const lvl = Math.max(1, startLvl || 1);
   level = lvl;   // auch für den Gast (Level kommt vom Host)
@@ -8018,10 +8345,11 @@ const Friends = {
     html += '<h2>ANMELDEN · ANFRAGEN · ONLINE-STATUS · SPIEL-EINLADUNGEN</h2>';
     if (!this.name || this.renaming) {
       const renHint = this.renaming ? '<div class="controls"><b>Neuer Name:</b> deine Freunde bleiben erhalten und werden automatisch benachrichtigt.</div>' : '';
-      html += renHint + '<div class="controls"><b>1.</b> Gib dir einen Spieler-Namen (3–16 Zeichen: A-Z, 0-9, _ -)<br>' +
+      html += renHint + '<div class="controls"><b>1.</b> Gib dir einen <b>Fantasie-</b> oder Spielernamen (3–16 Zeichen: A-Z, 0-9, _ -) — <b>bitte keinen echten Namen</b><br>' +
         '<b>2.</b> Freunde tippen deinen Namen ein und schicken dir eine Anfrage<br>' +
         '<b>3.</b> Annehmen → ihr seht euren Online-Status &amp; könnt euch direkt zum Spielen einladen!</div>' +
-        '<input id="frNameIn" class="frInput" maxlength="16" placeholder="Dein Spieler-Name" autocomplete="off" spellcheck="false">' +
+        '<div class="frHint">⚠ <b>Anonym bleiben:</b> Bitte <b>keinen echten Namen</b>, Klarnamen oder Handle aus anderen Diensten verwenden — wähl einen frei erfundenen Spielernamen (z.&nbsp;B. „Fuchs_42"). Mit einem Fantasienamen werden keine personenbezogenen Daten erhoben oder gespeichert; du bleibst unter diesem Pseudonym für alle sichtbar.</div>' +
+        '<input id="frNameIn" class="frInput" maxlength="16" placeholder="Fantasie-Name (z. B. Fuchs_42)" autocomplete="off" spellcheck="false">' +
         '<div class="btnRow"><button class="bigBtn" id="frRegBtn">NAMEN SPEICHERN</button></div>';
     } else {
       html += '<div class="frMe"><span class="frDot on"></span>Angemeldet als <b>' + frEsc(this.name) + '</b> ' +
@@ -8127,6 +8455,331 @@ const frOrigBuildMenu = buildMenu;
 buildMenu = function () { frOrigBuildMenu(); Friends.addMenuButton(); };
 window.Friends = Friends;   // für Debugging in der Konsole
 Friends.init();
+
+/* >>> MP-CLIENT-BLOCK (auto-injected) <<< */
+// ===================== MULTIPLAYER: MAPS + MODI + ONLINE (Client) =============
+// Wird vor </script> in das game.html-Modul injiziert. Nutzt die bestehenden
+// Modul-Globals: scene, camera, playerPos, targets, solids, yaw, pitch, health,
+// state, level, score, WEAPONS, currentWeapon, startGame, startLevel, rebuildWorld,
+// makeTarget, damagePlayer, killTarget, disposeObject, pointInAnyCollider, Net, ...
+//
+// Server (echte Mitspieler): mp-server/server.js — kostenlos auf Render/Railway.
+// Solo (alle Modi gegen Bots) läuft OHNE Server direkt auf Neocities.
+
+// ← HIER deine eigene Server-URL eintragen (Render/Railway). Platzhalter = Offline-Modus.
+const MP_SERVER_URL = 'wss://sniper3d-mp.onrender.com';
+
+const MAPS = {
+  wald:     { name: 'Wald',      hint: 'Original-Karte · grün (Default)', ground: 0xb9c49a, fog: 0xb0c4d8, sky: { top: 0x2a5a9a, mid: 0x88aacc, bottom: 0xc8d8e8 }, amb: 0x404858, sun: 0xfff4d8 },
+  stadt:    { name: 'Stadt',     hint: 'Trümmerstraße · Grau-Nebel', ground: 0x6a6a6e, fog: 0x9aa0a8, sky: { top: 0x2a3a5a, mid: 0x6a7888, bottom: 0xb0b8c0 }, amb: 0x606878, sun: 0xfff0d8 },
+  wueste:   { name: 'Wüste',     hint: 'Dünen · grelles Licht',      ground: 0xc2a878, fog: 0xd8c8a0, sky: { top: 0x3a6a9a, mid: 0xb8c8d8, bottom: 0xe8d8b0 }, amb: 0xd8c090, sun: 0xffe8c0 },
+  dschungel:{ name: 'Dschungel', hint: 'Dickicht · feucht-grün',     ground: 0x2f4a2a, fog: 0x4a5a3a, sky: { top: 0x2a4a3a, mid: 0x5a7a5a, bottom: 0x8aa080 }, amb: 0x3a4a2a, sun: 0xc8d8a0 },
+  polar:    { name: 'Polar',     hint: 'Schnee · hell/kalt',         ground: 0xdce4ea, fog: 0xc8d4dc, sky: { top: 0x6a8aaa, mid: 0xaac0d0, bottom: 0xe0eaf0 }, amb: 0xa0b8c8, sun: 0xffffff },
+};
+const MODES = {
+  klassik: { name: 'Klassik',            tag: 'SOLO',   desc: 'Level-Wellen wie bisher (Einzelspieler).' },
+  zombies: { name: 'Zombie-Apokalypse',  tag: 'WELLEN', desc: 'Endlose Zombie-Wellen — überlebe so lange wie möglich.' },
+  krieg:   { name: 'Krieg',              tag: 'TEAMS',  desc: 'Blau vs. Rot — erstes Team mit 25 Kills siegt.' },
+  br:      { name: 'Battle Royale',      tag: 'ZONE',   desc: 'Schrumpfende Zone — last man standing gewinnt.' },
+};
+const GAME = { map: 'wald', mode: 'klassik', online: false };
+
+let modeState = null;
+let remotePlayers = {}, remoteBots = {};
+let mpInputTimer = null;
+let mpRoster = [];
+
+// ---- Map-Theme auf bestehende Welt anwenden (Ground/Sky/Fog/Licht) ----
+function applyMapTheme() {
+  const t = MAPS[GAME.map] || MAPS.stadt;
+  const g = worldGroup && worldGroup.children.find(c => c.userData && c.userData.isGround);
+  if (g && g.material && g.material.color) g.material.color.setHex(t.ground);
+  if (scene.fog) scene.fog.color.setHex(t.fog);
+  const sm = scene.userData.skyMat;
+  if (sm) { sm.uniforms.top.value.setHex(t.sky.top); sm.uniforms.mid.value.setHex(t.sky.mid); sm.uniforms.bottom.value.setHex(t.sky.bottom); }
+  if (scene.userData.hemi) scene.userData.hemi.color.setHex(t.sky.top);
+  if (scene.userData.amb)  scene.userData.amb.color.setHex(t.amb);
+  if (scene.userData.sun)  scene.userData.sun.color.setHex(t.sun);
+  if (typeof renderer !== 'undefined' && renderer.setClearColor) renderer.setClearColor(t.fog, 1);
+}
+
+// ---- Modus-HUD (festes DOM-Element) ----
+function ensureModeHUD() {
+  if (document.getElementById('modeHUD')) return;
+  const el = document.createElement('div');
+  el.id = 'modeHUD';
+  el.style.cssText = 'position:fixed;top:54px;left:50%;transform:translateX(-50%);z-index:30;' +
+    'background:rgba(8,16,24,0.72);border:1px solid #2a4a5e;border-radius:8px;padding:6px 14px;' +
+    'color:#ffe0a8;font:700 14px/1.3 monospace;letter-spacing:1px;display:none;pointer-events:none;text-align:center';
+  document.body.appendChild(el);
+}
+function modeHUDUpdate() {
+  const el = document.getElementById('modeHUD'); if (!el) return;
+  if (GAME.mode === 'klassik' || !modeState) { el.style.display = 'none'; return; }
+  el.style.display = 'block';
+  let txt = '';
+  if (GAME.mode === 'zombies') txt = `ZOMBIES · WELLE ${modeState.wave ?? 0} · KILLS ${modeState.kills ?? modeState.waveKills ?? 0}`;
+  else if (GAME.mode === 'krieg') txt = `KRIEG · BLAU ${modeState.blue ?? 0} : ROT ${modeState.red ?? 0} · ZIEL ${modeState.target ?? 25}`;
+  else if (GAME.mode === 'br') txt = `BATTLE ROYALE · LEBEND ${modeState.alive ?? 0} · ZONE ${Math.round(modeState.zoneR ?? 0)}m`;
+  el.textContent = txt;
+}
+function announceMode(text) {
+  const big = document.getElementById('waveBig'), sub = document.getElementById('waveSub'), wa = document.getElementById('waveAnnounce');
+  if (big) big.textContent = text.split('—')[0].trim();
+  if (sub) sub.textContent = text;
+  if (wa) { wa.classList.remove('show'); void wa.offsetWidth; wa.classList.add('show'); }
+}
+
+// ---- Modus-Initialisierung (bei startGame) ----
+function modeInit() {
+  // alte BR-Zone entfernen
+  if (scene.userData.brRing) { scene.remove(scene.userData.brRing); disposeObject(scene.userData.brRing); scene.userData.brRing = null; }
+  // Remote-Entities zurücksetzen
+  for (const [id, e] of Object.entries(remotePlayers)) { scene.remove(e.group); disposeObject(e.group); delete remotePlayers[id]; }
+  for (const [id, e] of Object.entries(remoteBots))    { scene.remove(e.group); disposeObject(e.group); delete remoteBots[id]; }
+  modeState = null;
+  const m = GAME.mode;
+  if (m === 'zombies') modeState = { wave: 0, phase: 'idle', nextAt: 0, kills: 0 };
+  else if (m === 'krieg') modeState = { blue: 0, red: 0, target: 25, nextRedSpawnAt: 0 };
+  else if (m === 'br') modeState = { zoneR: 220, zoneTarget: 55, zoneStartAt: performance.now() + 30000, alive: 0, cx: 0, cz: 0, ring: null };
+  if (m === 'br') {
+    const ringGeo = new THREE.CylinderGeometry(1, 1, 28, 56, 1, true);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x33aaff, transparent: true, opacity: 0.18, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(0, 14, 0); ring.scale.set(220, 1, 220);
+    scene.add(ring); scene.userData.brRing = ring; if (modeState) modeState.ring = ring;
+  }
+  ensureModeHUD(); modeHUDUpdate();
+}
+
+// ---- Solo: Bot pro Modus spawnen (sichere Position + Tint) ----
+function modeSpawnBot(kind) {
+  let attempts = 0;
+  while (attempts < 60) {
+    const ang = Math.random() * Math.PI * 2;
+    const r = 34 + Math.random() * 112;
+    const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+    if (Math.abs(x) < 14 && Math.abs(z) < 14) { attempts++; continue; }
+    if (typeof pointInAnyCollider === 'function' && pointInAnyCollider(x, z, 1.2)) { attempts++; continue; }
+    const dx = x - playerPos.x, dz = z - playerPos.z;
+    if (dx * dx + dz * dz < 400) { attempts++; continue; }
+    makeTarget(x, z, { hp: kind === 'zombie' ? 60 : 100 });
+    const t = targets[targets.length - 1];
+    if (t) {
+      t.userData.kind = kind;
+      const col = kind === 'zombie' ? 0x4a6a2a : 0x8a2a2a;   // zombie=grün, feind=rot
+      t.traverse(o => { if (o.isMesh && o.material && o.material.color) { o.material.color.setHex(col); o.material.needsUpdate = true; } });
+    }
+    return;
+  }
+}
+
+// ---- Modus-spezifischer Level-Start (statt klassik-Spawn) ----
+function modeStartLevel(n) {
+  if (MpNet.connected) { document.getElementById('targetsLeft').textContent = '—'; announceMode(modeLabel()); return; }
+  if (GAME.mode === 'zombies') { announceMode('ZOMBIE-WELLE BEGINNT …'); }   // Wellen via modeTick
+  else if (GAME.mode === 'krieg') { for (let i = 0; i < 6; i++) modeSpawnBot('red'); announceMode('KRIEG — eliminiere das rote Team!'); }
+  else if (GAME.mode === 'br') { for (let i = 0; i < 14; i++) modeSpawnBot('red'); announceMode('BATTLE ROYALE — überlebe!'); }
+  document.getElementById('targetsLeft').textContent = targets.filter(t => t.userData.alive).length;
+}
+function modeLabel() {
+  if (GAME.mode === 'zombies') return 'ZOMBIE-APOKALYPSE';
+  if (GAME.mode === 'krieg') return 'KRIEG';
+  if (GAME.mode === 'br') return 'BATTLE ROYALE';
+  return '';
+}
+
+// ---- Pro-Frame Modus-Logik (Solo-authoritär; Online = nur HUD) ----
+function modeTick(dt) {
+  if (state !== 'playing' || GAME.mode === 'klassik' || !modeState) return;
+  modeHUDUpdate();
+  if (MpNet.connected) return;                 // Online: Server ist autoritär
+  const now = performance.now(), ms = modeState;
+
+  if (GAME.mode === 'br') {
+    if (now > ms.zoneStartAt && ms.zoneR > ms.zoneTarget) ms.zoneR = Math.max(ms.zoneTarget, ms.zoneR - dt * 2.5);
+    if (ms.ring) { ms.ring.scale.set(ms.zoneR, 1, ms.zoneR); ms.ring.position.set(ms.cx, 14, ms.cz); }
+    const pdx = camera.position.x - ms.cx, pdz = camera.position.z - ms.cz;
+    if (Math.hypot(pdx, pdz) > ms.zoneR) damagePlayer(dt * 8, new THREE.Vector3(ms.cx, 0, ms.cz));
+    ms.alive = targets.filter(t => t.userData.alive).length + 1;
+    if (targets.filter(t => t.userData.alive).length === 0) showLevelComplete();
+    return;
+  }
+  if (GAME.mode === 'zombies') {
+    const aliveZ = targets.filter(t => t.userData.alive && t.userData.kind === 'zombie').length;
+    if (aliveZ === 0) {
+      if (ms.phase === 'idle' || ms.phase === 'fighting') { ms.phase = 'cooldown'; ms.nextAt = now + (ms.wave === 0 ? 1500 : 6000); if (ms.wave > 0) announceMode(`Welle ${ms.wave} überlebt — nächste in 6s`); }
+      else if (ms.phase === 'cooldown' && now >= ms.nextAt) {
+        ms.wave += 1; ms.phase = 'fighting';
+        const cnt = Math.min(5 + ms.wave * 2, 22);
+        for (let i = 0; i < cnt; i++) modeSpawnBot('zombie');
+        announceMode(`WELLE ${ms.wave} — ${cnt} Zombies!`);
+      }
+    } else ms.phase = 'fighting';
+    return;
+  }
+  if (GAME.mode === 'krieg') {
+    const redAlive = targets.filter(t => t.userData.alive && t.userData.kind === 'red').length;
+    if (redAlive < 5 && now > ms.nextRedSpawnAt) { modeSpawnBot('red'); ms.nextRedSpawnAt = now + 2500; }
+    if (ms.blue >= ms.target) showLevelComplete();
+    return;
+  }
+}
+
+// ---- Kill-Hook (Solo): Scores/Alive aktualisieren ----
+function modeOnKill(t, by, remaining) {
+  if (!modeState) return;
+  if (GAME.mode === 'krieg' && t.userData.kind === 'red') modeState.blue++;
+  if (GAME.mode === 'zombies') modeState.kills++;
+  if (GAME.mode === 'br') modeState.alive = targets.filter(x => x.userData.alive).length + 1;
+}
+
+// ---- Remote-Avatar (Online: Mitspieler + Server-Bots) ----
+function makeRemoteAvatar(kind, team) {
+  const g = new THREE.Group();
+  const col = kind === 'zombie' ? 0x4a6a2a : team === 'red' ? 0x8a2a2a : team === 'blue' ? 0x2a4a8a : 0x6a6a6a;
+  const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.8, metalness: 0.1 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 1.0, 4, 8), mat);
+  body.position.y = 0.9; body.castShadow = true; g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), mat);
+  head.position.y = 1.65; g.add(head);
+  return g;
+}
+function syncRemoteEntities(snap) {
+  if (!scene) return;
+  const seenP = new Set(), seenB = new Set();
+  for (const p of (snap.players || [])) {
+    if (p.id === MpNet.id) continue;
+    seenP.add(p.id);
+    let e = remotePlayers[p.id];
+    if (!e) { e = remotePlayers[p.id] = { group: makeRemoteAvatar('player', p.team) }; scene.add(e.group); }
+    e.group.position.set(p.x, 0, p.z); e.group.rotation.y = p.yaw; e.group.visible = !!p.alive;
+  }
+  for (const b of (snap.bots || [])) {
+    seenB.add(b.id);
+    let e = remoteBots[b.id];
+    if (!e) { e = remoteBots[b.id] = { group: makeRemoteAvatar(b.kind, b.team) }; scene.add(e.group); }
+    e.group.position.set(b.x, 0, b.z); e.group.visible = b.hp > 0;
+  }
+  for (const [id, e] of Object.entries(remotePlayers)) { if (!seenP.has(id)) { scene.remove(e.group); disposeObject(e.group); delete remotePlayers[id]; } }
+  for (const [id, e] of Object.entries(remoteBots))    { if (!seenB.has(id)) { scene.remove(e.group); disposeObject(e.group); delete remoteBots[id]; } }
+}
+
+// ---- WebSocket-Client ----
+const MpNet = {
+  ws: null, connected: false, id: 0, team: 'blue', url: '',
+  connect(url) {
+    this.disconnect();
+    this.url = url || MP_SERVER_URL;
+    setLobbyStatus('Verbinde mit Server …');
+    try { this.ws = new WebSocket(this.url); } catch (e) { setLobbyStatus('Verbindung fehlgeschlagen: ' + e.message, true); return; }
+    this.ws.onopen = () => {
+      this.connected = true; setLobbyStatus('Verbunden — trete Raum bei …');
+      this.send({ type: 'join', map: GAME.map, mode: GAME.mode, name: (Net.myName || 'Gast'), weapon: (WEAPONS[currentWeapon] && WEAPONS[currentWeapon].name) || '' });
+    };
+    this.ws.onmessage = (ev) => this.onMsg(ev.data);
+    this.ws.onclose = () => { this.connected = false; setLobbyStatus('Verbindung getrennt.', true); };
+    this.ws.onerror = () => { setLobbyStatus('Server nicht erreichbar — URL korrekt? (wss://…)', true); };
+  },
+  disconnect() { if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; } this.connected = false; if (mpInputTimer) { clearInterval(mpInputTimer); mpInputTimer = null; } },
+  send(o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); },
+  fireShot(dmg) {
+    if (!this.connected) return;
+    const d = new THREE.Vector3(); camera.getWorldDirection(d);
+    this.send({ type: 'shoot', ox: camera.position.x, oy: camera.position.y, oz: camera.position.z, dx: d.x, dy: d.y, dz: d.z, dmg: dmg || 50 });
+  },
+  onMsg(raw) {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m.type === 'welcome') { this.id = m.id; this.team = m.team; if (m.modeState) modeState = m.modeState; setLobbyStatus('Im Raum! Starte …'); onMpReady(); }
+    else if (m.type === 'roster') { mpRoster = m.players; updateLobbyRoster(); }
+    else if (m.type === 'snapshot') { syncRemoteEntities(m); if (m.modeState) modeState = m.modeState; modeHUDUpdate(); }
+    else if (m.type === 'playerHit') { if (m.id === this.id) damagePlayer(Math.max(0, 100 - m.hp), null); }
+    else if (m.type === 'modeMsg') { announceMode(m.text); }
+  }
+};
+
+function onMpReady() {
+  const seed = hashSeed(GAME.map + '|' + GAME.mode);   // gleicher Seed für alle Clients
+  rebuildWorld(seed);
+  startGame(1);
+  if (!mpInputTimer) mpInputTimer = setInterval(mpSendInput, 66);
+}
+function mpSendInput() {
+  if (!MpNet.connected) return;
+  MpNet.send({ type: 'input', x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw: yaw, pitch: pitch, health: health, alive: state === 'playing', shooting: false });
+}
+function hashSeed(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+// ---- Lobby-UI ----
+let lobbySel = { map: 'stadt', mode: 'klassik', online: false };
+function setLobbyStatus(msg, err) { const el = document.getElementById('lobbyStatus'); if (el) { el.textContent = msg; el.classList.toggle('err', !!err); } }
+function updateLobbyRoster() { const el = document.getElementById('lobbyPlayers'); if (el) el.textContent = mpRoster.map(p => (p.team === 'red' ? '🔴' : '🔵') + ' ' + p.name + ' (' + p.kills + ')').join('   ') || '— alleine im Raum —'; }
+
+function buildLobby(forceOnline) {
+  if (state === undefined) state = 'menu';
+  state = 'menu'; clearInput();
+  if (document.pointerLockElement) document.exitPointerLock();
+  Music.ensure();
+  const savedUrl = localStorage.getItem('mp_server_url') || MP_SERVER_URL;
+  lobbySel = { map: 'stadt', mode: 'klassik', online: !!forceOnline };
+  const oc = document.getElementById('overlayContent');
+  const mapCards = Object.entries(MAPS).filter(([k]) => k !== 'wald').map(([k, v]) =>
+    `<button class="mpCard" data-map="${k}"><b>${v.name}</b><span>${v.hint}</span></button>`).join('');
+  const modeCards = Object.entries(MODES).map(([k, v]) =>
+    `<button class="mpCard" data-mode="${k}"><b>${v.name}</b><span class="mpTag">${v.tag}</span><span>${v.desc}</span></button>`).join('');
+  oc.innerHTML = `
+    <h1 style="font-size:40px;">MODI &amp; MAPS</h1>
+    <h2>WÄHLE KARTE · MODUS · SOLO ODER ONLINE</h2>
+    <div class="mpSect">KARTE</div>
+    <div class="mpGrid" id="mapGrid">${mapCards}</div>
+    <div class="mpSect">MODUS</div>
+    <div class="mpGrid" id="modeGrid">${modeCards}</div>
+    <div class="mpSect">SPIELART</div>
+    <div class="mpToggle">
+      <button class="mpOpt" data-onl="0">🤖 SOLO gegen Bots (kein Server nötig)</button>
+      <button class="mpOpt" data-onl="1">🌐 ONLINE — echte Mitspieler</button>
+    </div>
+    <div id="onlineBox" style="display:none">
+      <div class="mpSect">SERVER-URL (Render/Railway, wss://…)</div>
+      <input id="mpUrlIn" class="frInput" value="${savedUrl}" placeholder="wss://dein-server.onrender.com" autocomplete="off" spellcheck="false">
+      <div id="lobbyPlayers" class="menuHint" style="margin-top:6px">— noch nicht verbunden —</div>
+    </div>
+    <div class="btnRow"><button class="bigBtn" id="lobbyStartBtn" style="background:linear-gradient(135deg,#0e3a5c,#2a7ab8)">START</button></div>
+    <div id="lobbyStatus" class="netStatus"></div>
+    <div class="backRow"><button class="menuBtn" id="lobbyBackBtn">ZURÜCK</button></div>`;
+  const refresh = () => {
+    oc.querySelectorAll('[data-map]').forEach(b => b.classList.toggle('active', b.dataset.map === lobbySel.map));
+    oc.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === lobbySel.mode));
+    oc.querySelectorAll('[data-onl]').forEach(b => b.classList.toggle('active', +b.dataset.onl === (lobbySel.online ? 1 : 0)));
+    document.getElementById('onlineBox').style.display = lobbySel.online ? 'block' : 'none';
+  };
+  oc.querySelectorAll('[data-map]').forEach(b => b.onclick = () => { lobbySel.map = b.dataset.map; refresh(); });
+  oc.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { lobbySel.mode = b.dataset.mode; refresh(); });
+  oc.querySelectorAll('[data-onl]').forEach(b => b.onclick = () => { lobbySel.online = !!+b.dataset.onl; refresh(); });
+  refresh();
+  document.getElementById('lobbyBackBtn').onclick = buildMenu;
+  document.getElementById('lobbyStartBtn').onclick = lobbyStart;
+}
+function lobbyStart() {
+  GAME.map = lobbySel.map; GAME.mode = lobbySel.mode; GAME.online = lobbySel.online;
+  if (GAME.online) {
+    const url = (document.getElementById('mpUrlIn').value || '').trim();
+    if (!/^wss?:\/\//.test(url)) { setLobbyStatus('Bitte gültige Server-URL (wss://…) eintragen.', true); return; }
+    localStorage.setItem('mp_server_url', url);
+    GAME.online = true;
+    MpNet.connect(url);   // onMpReady() startet das Spiel nach 'welcome'
+    return;
+  }
+  // Solo: gleicher Seed pro Map+Modus (stabil), Welt + Spiel starten
+  MpNet.disconnect();
+  const seed = hashSeed(GAME.map + '|' + GAME.mode + '|solo');
+  rebuildWorld(seed);
+  startGame(1);
+}
+
+// Debug-Export
+window.MP = { GAME, MAPS, MODES, MpNet, modeState, applyMapTheme, buildLobby };
+
 </script>
 </body>
 </html>
